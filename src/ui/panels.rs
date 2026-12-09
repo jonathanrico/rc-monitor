@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Clear;
 use ratatui::Frame;
@@ -167,6 +167,13 @@ pub fn memory(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// Per-process CPU is shown top/htop style (100% = one core, so a busy tree
+/// can read 400%+), but colored by its share of the whole machine.
+fn proc_cpu_color(cpu: f32, app: &App) -> Color {
+    let cores = app.sys.cpu_cores.len().max(1) as f64;
+    percent_color(cpu as f64 / cores)
+}
+
 pub fn procs(f: &mut Frame, area: Rect, app: &App) {
     let inner = framed(f, area, panel(vec![Span::styled("top", bold(ACCENT))], Some(Line::styled("cpu  mem", dim()))));
     let buf = f.buffer_mut();
@@ -177,7 +184,7 @@ pub fn procs(f: &mut Frame, area: Rect, app: &App) {
         }
         let nw = inner.width.saturating_sub(13);
         put(buf, inner.x, y, nw, &fmt::truncate(&p.name, nw as usize), text());
-        put_right(buf, inner.x + nw, y, 6, &format!("{:.0}%", p.cpu), Style::new().fg(percent_color(p.cpu as f64 / 2.0)));
+        put_right(buf, inner.x + nw, y, 6, &format!("{:.0}%", p.cpu), Style::new().fg(proc_cpu_color(p.cpu, app)));
         put_right(buf, inner.x + nw + 6, y, 7, &fmt::bytes(p.mem), muted());
     }
 }
@@ -679,7 +686,7 @@ pub fn agents_table(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
                     put_line(buf, x + w.saturating_sub(lw), y, w.min(lw), &l);
                 }
                 Col::Turns => put_right(buf, x, y, w, &a.turns.to_string(), muted()),
-                Col::Cpu => put_right(buf, x, y, w, &format!("{:.0}%", a.cpu), Style::new().fg(percent_color((a.cpu as f64).min(100.0)))),
+                Col::Cpu => put_right(buf, x, y, w, &format!("{:.0}%", a.cpu), Style::new().fg(proc_cpu_color(a.cpu, app))),
                 Col::Mem => put_right(buf, x, y, w, &fmt::bytes(a.mem), muted()),
                 Col::Rex => {
                     put(buf, x, y, w, &fmt::truncate(&rex_label(app, a), w as usize), muted());

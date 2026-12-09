@@ -255,9 +255,7 @@ fn preview(cfg: &collect::Config, args: &Args, (w, h): (u16, u16)) -> Result<()>
         std::thread::sleep(Duration::from_millis(120));
         let (s, procs) = sys.sample();
         let (agents, limits) = if i == 15 {
-            let mut a = claude.scan(&procs);
-            let (c, l) = codex.scan(&procs);
-            a.extend(c);
+            let (a, l) = collect::scan_agents(&mut claude, &mut codex, &procs);
             (Some(a), Some(l))
         } else {
             (None, None)
@@ -321,9 +319,7 @@ fn dump(cfg: &collect::Config) -> Result<()> {
     let (s, procs) = sys.sample();
     let mut claude = collect::claude::ClaudeCollector::new();
     let mut codex = collect::codex::CodexCollector::new();
-    let mut agents = claude.scan(&procs);
-    let (cx, limits) = codex.scan(&procs);
-    agents.extend(cx);
+    let (agents, limits) = collect::scan_agents(&mut claude, &mut codex, &procs);
     let rex = if which("rex") { collect::rex::collect() } else { Default::default() };
     let now = chrono::Utc::now();
 

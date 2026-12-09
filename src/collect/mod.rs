@@ -32,6 +32,26 @@ pub enum Msg {
     Rex(RexState),
 }
 
+/// Every live Claude and Codex session. When one agent runs inside another's
+/// process tree, the outer one's CPU and memory leave the inner tree out, so
+/// nothing is counted twice.
+pub fn scan_agents(
+    claude: &mut claude::ClaudeCollector,
+    codex: &mut codex::CodexCollector,
+    procs: &system::ProcIndex,
+) -> (Vec<AgentSession>, CodexLimits) {
+    let mut agents = claude.scan(procs);
+    let (c, limits) = codex.scan(procs);
+    agents.extend(c);
+    if agents.len() > 1 {
+        let roots: std::collections::HashSet<u32> = agents.iter().map(|a| a.pid).collect();
+        for a in &mut agents {
+            (a.cpu, a.mem, a.procs) = procs.tree_excluding(a.pid, &roots);
+        }
+    }
+    (agents, limits)
+}
+
 pub struct Config {
     pub interval: Duration,
     pub usage_interval: Duration,
@@ -57,9 +77,7 @@ pub fn spawn_local(tx: Sender<Msg>, cfg: &Config) {
                 let due = last_agents.is_none_or(|t| t.elapsed() >= interval.max(Duration::from_secs(2)) - Duration::from_millis(50));
                 let (agents, limits) = if due {
                     last_agents = Some(Instant::now());
-                    let mut a = claude.scan(&procs);
-                    let (c, l) = codex.scan(&procs);
-                    a.extend(c);
+                    let (a, l) = scan_agents(&mut claude, &mut codex, &procs);
                     (Some(a), Some(l))
                 } else {
                     (None, None)

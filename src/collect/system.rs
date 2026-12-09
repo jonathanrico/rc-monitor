@@ -1,6 +1,7 @@
 //! CPU, memory, network, disk and process sampling.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use sysinfo::{Components, CpuRefreshKind, DiskRefreshKind, Disks, MemoryRefreshKind, System};
@@ -12,8 +13,8 @@ use crate::model::{DiskInfo, SystemSnapshot, TopProc};
 #[derive(Clone, Debug)]
 pub struct ProcInfo {
     pub ppid: u32,
-    pub name: String,
-    pub cmd: Vec<String>,
+    pub name: Arc<str>,
+    pub cmd: Arc<[String]>,
     pub cpu: f32,
     pub mem: u64,
     /// Start time, seconds since the epoch.
@@ -35,9 +36,18 @@ impl ProcIndex {
     /// CPU %, RSS and process count of `pid` and every descendant
     /// (an agent's shells, builds and tool subprocesses).
     pub fn tree(&self, pid: u32) -> (f32, u64, u32) {
+        self.tree_excluding(pid, &HashSet::new())
+    }
+
+    /// Like `tree`, but stops at any pid in `others` (other than `pid`
+    /// itself), so an agent started inside another agent is counted once.
+    pub fn tree_excluding(&self, pid: u32, others: &HashSet<u32>) -> (f32, u64, u32) {
         let mut stack = vec![pid];
         let (mut cpu, mut mem, mut n) = (0.0, 0, 0);
         while let Some(p) = stack.pop() {
+            if p != pid && others.contains(&p) {
+                continue;
+            }
             if let Some(i) = self.procs.get(&p) {
                 cpu += i.cpu;
                 mem += i.mem;
@@ -74,8 +84,8 @@ pub struct SystemCollector {
 pub struct RawProc {
     pub pid: u32,
     pub ppid: u32,
-    pub name: String,
-    pub cmd: Vec<String>,
+    pub name: Arc<str>,
+    pub cmd: Arc<[String]>,
     pub cpu: f32,
     pub mem: u64,
     pub start: u64,
@@ -138,7 +148,7 @@ impl SystemCollector {
             .map(|(pid, p)| RawProc {
                 pid: pid.as_u32(),
                 ppid: p.parent().map(|x| x.as_u32()).unwrap_or(0),
-                name: p.name().to_string_lossy().to_string(),
+                name: Arc::from(p.name().to_string_lossy().as_ref()),
                 cmd: p.cmd().iter().take(4).map(|s| s.to_string_lossy().to_string()).collect(),
                 cpu: p.cpu_usage(),
                 mem: p.memory(),
@@ -240,28 +250,40 @@ impl SystemCollector {
             .filter(|t| t.is_finite() && *t > 0.0)
             .fold(None, |a: Option<f32>, t| Some(a.map_or(t, |a| a.max(t))));
 
-        let mut idx = ProcIndex::default();
-        let mut top = Vec::with_capacity(raw.len());
+        let nprocs = raw.len();
+        // Only the busiest few get a display name.
+        let mut order: Vec<usize> = (0..raw.len()).collect();
+        let k = order.len().min(8);
+        if k > 0 {
+            order.select_nth_unstable_by(k - 1, |&a, &b| raw[b].cpu.total_cmp(&raw[a].cpu));
+        }
+        order.truncate(k);
+        order.sort_by(|&a, &b| raw[b].cpu.total_cmp(&raw[a].cpu));
+        let top = order
+            .into_iter()
+            .map(|i| {
+                let p = &raw[i];
+                // Some apps rename their main thread ("MainThread"), and Linux
+                // truncates names to 15 chars; the executable name reads better.
+                let name = match p.cmd.first() {
+                    Some(c0) if &*p.name == "MainThread" || p.name.len() >= 15 => std::path::Path::new(c0)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.name.to_string()),
+                    _ => p.name.to_string(),
+                };
+                TopProc { name, cpu: p.cpu, mem: p.mem }
+            })
+            .collect();
+
+        let mut idx = ProcIndex { procs: HashMap::with_capacity(nprocs), children: HashMap::with_capacity(nprocs / 2) };
         for p in raw {
             idx.children.entry(p.ppid).or_default().push(p.pid);
-            // Some apps rename their main thread ("MainThread"), and Linux
-            // truncates names to 15 chars; the executable name reads better.
-            let display = match p.cmd.first() {
-                Some(c0) if p.name == "MainThread" || p.name.len() >= 15 => std::path::Path::new(c0)
-                    .file_name()
-                    .map(|f| f.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.name.clone()),
-                _ => p.name.clone(),
-            };
-            top.push(TopProc { name: display, cpu: p.cpu, mem: p.mem });
             idx.procs.insert(
                 p.pid,
                 ProcInfo { ppid: p.ppid, name: p.name, cmd: p.cmd, cpu: p.cpu, mem: p.mem, start: p.start },
             );
         }
-        let nprocs = top.len();
-        top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
-        top.truncate(8);
 
         let l = System::load_average().unwrap_or(sysinfo::LoadAvg { one: 0.0, five: 0.0, fifteen: 0.0 });
         let snap = SystemSnapshot {
@@ -286,5 +308,28 @@ impl SystemCollector {
             nprocs,
         };
         (snap, idx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(ppid: u32, cpu: f32) -> ProcInfo {
+        ProcInfo { ppid, name: Arc::from("x"), cmd: Arc::from([]), cpu, mem: 100, start: 0 }
+    }
+
+    #[test]
+    fn nested_agent_is_counted_once() {
+        // 10 (outer agent) -> 11 (shell) -> 12 (inner agent) -> 13 (build)
+        let mut idx = ProcIndex::default();
+        for (pid, ppid, cpu) in [(10, 1, 1.0), (11, 10, 0.0), (12, 11, 5.0), (13, 12, 300.0)] {
+            idx.procs.insert(pid, proc(ppid, cpu));
+            idx.children.entry(ppid).or_default().push(pid);
+        }
+        let roots: HashSet<u32> = [10, 12].into();
+        assert_eq!(idx.tree(10), (306.0, 400, 4));
+        assert_eq!(idx.tree_excluding(10, &roots), (1.0, 200, 2));
+        assert_eq!(idx.tree_excluding(12, &roots), (305.0, 200, 2));
     }
 }

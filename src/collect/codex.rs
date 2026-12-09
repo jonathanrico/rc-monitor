@@ -130,7 +130,7 @@ impl CodexCollector {
         let held: Vec<PathBuf> = procs
             .procs
             .iter()
-            .filter(|(_, i)| i.name == "codex" || i.name.starts_with("codex-"))
+            .filter(|(_, i)| &*i.name == "codex" || i.name.starts_with("codex-"))
             .filter_map(|(&p, _)| open_rollout(p))
             .collect();
 
@@ -278,11 +278,13 @@ fn first_line_cwd(p: &Path) -> Option<String> {
 }
 
 fn is_codex(p: &super::system::ProcInfo) -> bool {
-    if p.name == "codex" || p.name.starts_with("codex-") && !p.name.contains("linux-sandbox") {
+    // Linux cuts process names to 15 chars: "codex-linux-sandbox" reads
+    // "codex-linux-san", so match the prefix.
+    if &*p.name == "codex" || p.name.starts_with("codex-") && !p.name.starts_with("codex-linux-san") {
         return !p.cmd.iter().skip(1).any(|a| a == "app-server" || a == "mcp" || a == "mcp-server");
     }
     // npm launcher: `node …/codex.js`
-    p.name == "node" && p.cmd.iter().take(2).any(|c| c.ends_with("/codex") || c.ends_with("codex.js"))
+    &*p.name == "node" && p.cmd.iter().take(2).any(|c| c.ends_with("/codex") || c.ends_with("codex.js"))
 }
 
 fn child_pids(procs: &ProcIndex, pid: u32) -> Vec<u32> {
