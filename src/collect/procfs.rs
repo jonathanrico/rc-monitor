@@ -31,6 +31,10 @@ struct Prev {
     start_ticks: u64,
     name: Arc<str>,
     cmd: Arc<[String]>,
+    /// The command line was read at least one scan after the process was
+    /// first seen. A process caught between fork and exec still shows its
+    /// parent's command line, so the first read is checked once more.
+    cmd_settled: bool,
     file: Option<File>,
 }
 
@@ -124,14 +128,17 @@ impl ProcScanner {
                 continue; // exited
             };
             let ticks = st.utime + st.stime;
-            let (cpu, name, cmd) = match old {
-                // Same process (pid not reused): reuse its name and command line.
+            let (cpu, name, cmd, cmd_settled) = match old {
+                // Same process (pid not reused): reuse its name and command line,
+                // re-reading the command line once, or after an exec renamed it.
                 Some(p) if p.start_ticks == st.start => {
                     let d = ticks.saturating_sub(p.ticks) as f64 / self.hz;
-                    let name = if p.name.as_bytes() == st.comm { p.name } else { lossy(st.comm) };
-                    ((d / dt * 100.0) as f32, name, p.cmd)
+                    let renamed = p.name.as_bytes() != st.comm;
+                    let name = if renamed { lossy(st.comm) } else { p.name };
+                    let cmd = if renamed || !p.cmd_settled { read_cmdline(pid) } else { p.cmd };
+                    ((d / dt * 100.0) as f32, name, cmd, true)
                 }
-                _ => (0.0, lossy(st.comm), read_cmdline(pid)),
+                _ => (0.0, lossy(st.comm), read_cmdline(pid), false),
             };
             out.push(Proc {
                 pid,
@@ -142,7 +149,7 @@ impl ProcScanner {
                 rss: st.rss_pages * self.page,
                 start: self.boot + st.start / self.hz as u64,
             });
-            next.insert(pid, Prev { ticks, start_ticks: st.start, name, cmd, file });
+            next.insert(pid, Prev { ticks, start_ticks: st.start, name, cmd, cmd_settled, file });
         }
         // What is left in `prev` has exited; dropping it closes its fd.
         self.open_fds -= self.prev.values().filter(|p| p.file.is_some()).count();

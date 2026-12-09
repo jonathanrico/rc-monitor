@@ -140,9 +140,11 @@ impl CodexCollector {
             if !is_codex(info) {
                 continue;
             }
-            // Skip a codex whose parent is codex too (the npm launcher wrapping
-            // the native binary, or helper subprocesses).
-            if procs.get(info.ppid).is_some_and(is_codex) {
+            // Skip anything running under another codex process: the npm
+            // launcher's native child, and the sandbox helpers Codex starts for
+            // tool calls (`codex-linux-sandbox → bwrap → codex`, whose direct
+            // parent is bwrap, not codex).
+            if has_codex_ancestor(procs, info.ppid) {
                 continue;
             }
             // The launcher's native child holds the rollout file open.
@@ -277,14 +279,51 @@ fn first_line_cwd(p: &Path) -> Option<String> {
     v["payload"]["cwd"].as_str().map(str::to_string)
 }
 
+/// A Codex TUI (or `codex exec`): the `codex` binary itself, or the npm
+/// launcher's platform binary, never one of its helpers. Helpers are often
+/// the same binary started under another name (`codex-linux-sandbox`), so
+/// check argv[0] as well as the process name.
 fn is_codex(p: &super::system::ProcInfo) -> bool {
-    // Linux cuts process names to 15 chars: "codex-linux-sandbox" reads
-    // "codex-linux-san", so match the prefix.
-    if &*p.name == "codex" || p.name.starts_with("codex-") && !p.name.starts_with("codex-linux-san") {
-        return !p.cmd.iter().skip(1).any(|a| a == "app-server" || a == "mcp" || a == "mcp-server");
-    }
     // npm launcher: `node …/codex.js`
-    &*p.name == "node" && p.cmd.iter().take(2).any(|c| c.ends_with("/codex") || c.ends_with("codex.js"))
+    if &*p.name == "node" {
+        return p.cmd.iter().take(2).any(|c| c.ends_with("/codex") || c.ends_with("codex.js"));
+    }
+    if !is_codex_binary(&p.name) {
+        return false;
+    }
+    if let Some(arg0) = p.cmd.first() {
+        let base = arg0.rsplit('/').next().unwrap_or(arg0);
+        if !is_codex_binary(base) {
+            return false;
+        }
+    }
+    !p.cmd.iter().skip(1).any(|a| a == "app-server" || a == "mcp" || a == "mcp-server")
+}
+
+/// `codex`, or the npm package's native binary (`codex-x86_64-unknown-linux-musl`).
+/// Linux cuts process names to 15 chars, so match prefixes.
+fn is_codex_binary(name: &str) -> bool {
+    name == "codex" || name.starts_with("codex-x86_64") || name.starts_with("codex-aarch64")
+}
+
+/// Any process of Codex's own: the TUI and launcher, the app-server daemon,
+/// sandbox and code-mode helpers.
+fn is_codex_family(p: &super::system::ProcInfo) -> bool {
+    p.name.starts_with("codex") || is_codex(p)
+}
+
+fn has_codex_ancestor(procs: &ProcIndex, mut pid: u32) -> bool {
+    for _ in 0..64 {
+        let Some(p) = procs.get(pid) else { return false };
+        if is_codex_family(p) {
+            return true;
+        }
+        if p.ppid == pid || p.ppid == 0 {
+            return false;
+        }
+        pid = p.ppid;
+    }
+    false
 }
 
 fn child_pids(procs: &ProcIndex, pid: u32) -> Vec<u32> {
@@ -445,6 +484,45 @@ mod tests {
         assert_eq!(l.plan.as_deref(), Some("Plus"));
         assert_eq!(l.credits.as_deref(), Some("12.50"));
         assert!(l.reached.is_none());
+    }
+
+    fn proc(ppid: u32, name: &str, cmd: &[&str]) -> super::super::system::ProcInfo {
+        super::super::system::ProcInfo {
+            ppid,
+            name: name.into(),
+            cmd: cmd.iter().map(|s| s.to_string()).collect(),
+            cpu: 0.0,
+            mem: 0,
+            start: 0,
+        }
+    }
+
+    #[test]
+    fn only_the_tui_counts_as_a_session() {
+        // Codex 0.175 during a shell tool call, as seen on Linux.
+        let mut idx = ProcIndex::default();
+        for (pid, p) in [
+            (1, proc(0, "systemd", &["/usr/lib/systemd/systemd"])),
+            (10, proc(1, "codex", &["codex"])),
+            (11, proc(1, "codex", &["/x/bin/codex", "app-server", "--listen", "unix://"])),
+            (12, proc(10, "codex-code-mode", &["/x/bin/codex-code-mode-host", "--listen"])),
+            (13, proc(10, "codex-linux-san", &["/x/codex-linux-sandbox", "--sandbox-policy-cwd"])),
+            (14, proc(13, "bwrap", &["bwrap", "--as-pid-1"])),
+            (15, proc(14, "codex", &["codex-linux-sandbox", "--sandbox-policy-cwd"])),
+            (16, proc(1, "node", &["node", "/n/bin/codex"])),
+            (17, proc(16, "codex-x86_64-u", &["/n/codex-x86_64-unknown-linux-musl"])),
+            (18, proc(11, "codex", &["codex"])),
+        ] {
+            idx.procs.insert(pid, p);
+        }
+        let mut tuis: Vec<u32> = idx
+            .procs
+            .iter()
+            .filter(|(_, i)| is_codex(i) && !has_codex_ancestor(&idx, i.ppid))
+            .map(|(&p, _)| p)
+            .collect();
+        tuis.sort();
+        assert_eq!(tuis, [10, 16]);
     }
 
     #[test]
