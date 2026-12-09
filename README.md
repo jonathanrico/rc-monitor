@@ -2,12 +2,18 @@
 
 A btop-style terminal monitor for an AI-agent workstation:
 
+![rc-monitor's desktop layout: CPU, memory, network and disk panels, Claude and Codex plan limits, and a table of running agent sessions](docs/screenshots/wide.png)
+
 - **System**: CPU (history graph and per-core), memory, swap, network, disk I/O and space, top processes.
 - **Agent sessions**: every running Claude Code and Codex session, with model, busy/idle state, context-window fill, tokens in and out, turns, CPU and memory of the agent's whole process tree, and the Rex session it runs in.
 - **Claude plan limits**: 5-hour, weekly, and per-model weekly usage, with reset countdowns, a pace marker, and limit resets (`/limit-reset`) when the server reports them.
 - **Codex plan limits**: the 5-hour and weekly windows, credits balance, and plan.
 
-On a phone-sized terminal, or when the Rex iPhone app is watching, it switches to a single-column, tap-friendly layout.
+On a phone-sized terminal, or when the Rex iPhone app is watching, it switches to a single-column, tap-friendly layout:
+
+![rc-monitor's phone layout: the Overview page, an agent's details with an Open in Rex button, and the System page](docs/screenshots/phone.png)
+
+<sub>Screenshots show `--demo` data. Regenerate them with `scripts/screenshots.sh`.</sub>
 
 ## Install
 
@@ -33,6 +39,7 @@ Bump `version` in `Cargo.toml`, commit, then `git tag v<version> && git push ori
 rc-monitor                 # auto layout
 rc-monitor --compact       # force the phone layout
 rc-monitor --page limits   # start on a page (compact layout)
+rc-monitor --demo          # made-up data: try it without any agents running
 rc-monitor --dump          # one text snapshot, for scripts
 rc-monitor --preview 46x40 # render one frame as text at a given size
 ```

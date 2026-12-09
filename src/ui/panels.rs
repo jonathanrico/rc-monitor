@@ -251,6 +251,14 @@ fn reset_lines(info: &ResetInfo, t: DateTime<Utc>, compact: bool) -> Vec<Line<'s
                         None => kinds.push((g.kind.clone(), 1)),
                     }
                 }
+                // Server names ("five_hour") → the labels used on the meters.
+                for (k, _) in kinds.iter_mut() {
+                    *k = match k.as_str() {
+                        "five_hour" | "session" => "5-hour reset".into(),
+                        "seven_day" | "weekly" | "weekly_all" => "weekly reset".into(),
+                        other => other.replace('_', " "),
+                    }
+                }
                 let s = kinds.iter().map(|(k, n)| if *n > 1 { format!("{k} ×{n}") } else { k.clone() }).collect::<Vec<_>>().join(", ");
                 l2.push(Span::styled(format!("  {s}"), dim()));
             }
@@ -797,7 +805,7 @@ pub fn detail(f: &mut Frame, area: Rect, app: &App, compact: bool, hits: &mut Hi
     let status = if a.status.is_empty() { "–".to_string() } else { a.status.clone() };
     row(buf, &mut y, "status", Line::from(vec![
         Span::styled(status, bold(if a.is_busy() { OK } else { TEXT })),
-        Span::styled(format!(" · last turn {} ago", fmt::ago(a.last_active, t)), muted()),
+        Span::styled(format!(" · last turn {}", fmt::ago_phrase(a.last_active, t)), muted()),
     ]));
     let model = a.model.clone().unwrap_or_else(|| "–".into());
     let pretty = fmt::model(&model);

@@ -88,6 +88,8 @@ pub struct App {
     pub detail: bool,
     pub help: bool,
     pub braille: bool,
+    /// Showing `--demo` data: actions that would touch Rex are simulated.
+    pub demo: bool,
     pub notice: Option<(String, Instant)>,
     pub frame: u64,
     pub hits: Vec<(Rect, Hit)>,
@@ -116,6 +118,7 @@ impl App {
             detail: false,
             help: false,
             braille,
+            demo: false,
             notice: None,
             frame: 0,
             hits: Vec::new(),
@@ -327,6 +330,11 @@ impl App {
             self.notify("Rex pane not found (yet)");
             return;
         };
+        if self.demo {
+            self.detail = false;
+            self.notify(format!("demo: would open {name} in Rex"));
+            return;
+        }
         match rex::jump(&self.rex, &sid, Some(&wid)) {
             Ok(client) => {
                 self.detail = false;

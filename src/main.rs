@@ -3,8 +3,10 @@
 
 mod app;
 mod collect;
+mod demo;
 mod fmt;
 mod model;
+mod svg;
 mod ui;
 
 use std::io::Write;
@@ -31,8 +33,10 @@ OPTIONS:
       --blocks              block graphs instead of braille (for fonts without braille)
       --no-mouse            don't capture mouse/touch input
       --page <NAME>         start on overview|agents|limits|system (compact layout)
+      --demo                show made-up data (try it out, or take screenshots)
       --dump                print one snapshot as text and exit
       --preview <COLSxROWS> render one frame as plain text at that size and exit
+      --svg <FILE>          with --preview: write the frame as an SVG image
   -h, --help                show this help
   -V, --version             show version
 
@@ -48,6 +52,8 @@ struct Args {
     mouse: bool,
     dump: bool,
     preview: Option<(u16, u16)>,
+    svg: Option<String>,
+    demo: bool,
     page: app::Page,
 }
 
@@ -61,6 +67,8 @@ fn parse_args() -> Result<Args> {
         mouse: true,
         dump: false,
         preview: None,
+        svg: None,
+        demo: false,
         page: app::Page::Overview,
     };
     let mut it = std::env::args().skip(1);
@@ -77,6 +85,8 @@ fn parse_args() -> Result<Args> {
             "--blocks" => a.braille = false,
             "--no-mouse" => a.mouse = false,
             "--dump" => a.dump = true,
+            "--demo" => a.demo = true,
+            "--svg" => a.svg = Some(it.next().ok_or_else(|| anyhow::anyhow!("--svg needs a file name"))?),
             "--preview" => {
                 let v = it.next().ok_or_else(|| anyhow::anyhow!("--preview needs COLSxROWS"))?;
                 let (c, r) = v.split_once('x').ok_or_else(|| anyhow::anyhow!("--preview needs COLSxROWS, e.g. 48x36"))?;
@@ -121,10 +131,14 @@ fn main() -> Result<()> {
 
     let (tx, rx) = mpsc::channel::<Msg>();
     let (refresh_tx, refresh_rx) = mpsc::channel::<()>();
-    collect::spawn_local(tx.clone(), &cfg);
-    collect::spawn_usage(tx.clone(), refresh_rx, &cfg);
-    if collect::rex::in_rex() || which("rex") {
-        collect::spawn_rex(tx.clone());
+    if args.demo {
+        demo::spawn(tx.clone(), cfg.interval);
+    } else {
+        collect::spawn_local(tx.clone(), &cfg);
+        collect::spawn_usage(tx.clone(), refresh_rx, &cfg);
+        if collect::rex::in_rex() || which("rex") {
+            collect::spawn_rex(tx.clone());
+        }
     }
 
     let mut terminal = ratatui::init();
@@ -139,6 +153,7 @@ fn main() -> Result<()> {
 
     let mut app = App::new(args.pref, args.braille, refresh_tx);
     app.page = args.page;
+    app.demo = args.demo;
     let result = (|| -> Result<()> {
         terminal.draw(|f| ui::draw(f, &mut app))?;
         while let Ok(msg) = rx.recv() {
@@ -216,10 +231,22 @@ fn which(bin: &str) -> bool {
 
 /// Collect for a moment, render one frame off-screen, print it as text.
 fn preview(cfg: &collect::Config, args: &Args, (w, h): (u16, u16)) -> Result<()> {
-    use ratatui::{backend::TestBackend, Terminal};
     let (refresh_tx, _keep) = mpsc::channel();
     let mut app = App::new(args.pref, args.braille, refresh_tx);
     app.page = args.page;
+    app.demo = args.demo;
+    if args.demo {
+        let mut d = demo::Demo::new();
+        for _ in 0..240 {
+            let sys = d.system();
+            app.handle(Msg::Local { sys: Box::new(sys), agents: None, codex: None });
+        }
+        let sys = d.system();
+        app.handle(Msg::Local { sys: Box::new(sys), agents: Some(d.agents()), codex: Some(d.codex()) });
+        app.handle(Msg::Usage(d.claude()));
+        app.handle(Msg::Rex(d.rex()));
+        return render_preview(&mut app, args, (w, h));
+    }
     let mut sys = collect::system::SystemCollector::new();
     let mut claude = collect::claude::ClaudeCollector::new();
     let mut codex = collect::codex::CodexCollector::new();
@@ -246,6 +273,17 @@ fn preview(cfg: &collect::Config, args: &Args, (w, h): (u16, u16)) -> Result<()>
         model::ClaudeUsage { status: model::FetchStatus::Disabled, ..Default::default() }
     };
     app.handle(Msg::Usage(usage));
+    render_preview(&mut app, args, (w, h))
+}
+
+fn render_preview(app: &mut App, args: &Args, (w, h): (u16, u16)) -> Result<()> {
+    use ratatui::{backend::TestBackend, Terminal};
+    // Exit quietly when piped into `head` and the like.
+    #[cfg(unix)]
+    // SAFETY: single-threaded here; nothing else is writing to stdout.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     if std::env::var_os("RC_PREVIEW_DETAIL").is_some() {
         app.detail = true;
     }
@@ -253,8 +291,12 @@ fn preview(cfg: &collect::Config, args: &Args, (w, h): (u16, u16)) -> Result<()>
         app.help = true;
     }
     let mut term = Terminal::new(TestBackend::new(w, h))?;
-    term.draw(|f| ui::draw(f, &mut app))?;
+    term.draw(|f| ui::draw(f, app))?;
     let buf = term.backend().buffer();
+    if let Some(path) = &args.svg {
+        std::fs::write(path, svg::render(buf, "rc-monitor"))?;
+        return Ok(());
+    }
     for y in 0..h {
         let mut line = String::new();
         for x in 0..w {
