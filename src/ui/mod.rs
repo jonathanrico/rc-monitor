@@ -107,6 +107,7 @@ fn header_wide(buf: &mut Buffer, r: Rect, app: &App, hits: &mut Hits) {
     let s = &app.sys;
     let mut left = vec![
         Span::styled(" ◆ rc-monitor ", bold(ACCENT)),
+        Span::styled(concat!("v", env!("CARGO_PKG_VERSION"), "  "), dim()),
         Span::styled(s.host.clone(), text()),
     ];
     if app.have_sys {
@@ -195,11 +196,6 @@ fn draw_compact(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
 
     {
         let buf = f.buffer_mut();
-        let left = Line::from(vec![
-            Span::styled(" ◆ ", bold(ACCENT)),
-            Span::styled(fmt::truncate(&app.sys.host, (area.width as usize).saturating_sub(20)), bold(TEXT)),
-        ]);
-        put_line(buf, header.x, header.y, header.width, &left);
         let busy = app.agents.iter().filter(|a| a.is_busy()).count();
         let right = Line::from(vec![
             Span::styled(format!("{}", app.agents.len()), bold(TEXT)),
@@ -208,6 +204,14 @@ fn draw_compact(f: &mut Frame, area: Rect, app: &App, hits: &mut Hits) {
             Span::styled(format!("  {} ", chrono::Local::now().format("%H:%M")), bold(TEXT)),
         ]);
         let w = right.width() as u16;
+        let host = fmt::truncate(&app.sys.host, (area.width as usize).saturating_sub(20));
+        let mut left = vec![Span::styled(" ◆ ", bold(ACCENT)), Span::styled(host, bold(TEXT))];
+        // The version too, when it fits beside the host (it is also in help).
+        let version = concat!(" v", env!("CARGO_PKG_VERSION"));
+        if Line::from(left.clone()).width() + version.len() + 1 + w as usize <= header.width as usize {
+            left.push(Span::styled(version, dim()));
+        }
+        put_line(buf, header.x, header.y, header.width, &Line::from(left));
         put_line(buf, header.right().saturating_sub(w), header.y, w, &right);
 
         // Tab bar: each tab is a tap target.
@@ -290,7 +294,13 @@ fn help(f: &mut Frame, area: Rect, compact: bool, hits: &mut Hits) {
     let h = (rows.len() as u16 + 6).min(area.height);
     let r = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
     f.render_widget(Clear, r);
-    let inner = framed(f, r, panel(vec![Span::styled("help", bold(ACCENT))], None));
+    let inner = framed(f, r, panel(
+            vec![
+                Span::styled("help", bold(ACCENT)),
+                Span::styled(concat!(" · rc-monitor v", env!("CARGO_PKG_VERSION")), dim()),
+            ],
+            None,
+        ));
     let buf = f.buffer_mut();
     let kw = if compact { 16 } else { 20 };
     for (i, (k, d)) in rows.iter().enumerate() {
