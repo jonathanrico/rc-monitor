@@ -1,0 +1,82 @@
+# Builds prebuilt binaries when a version tag (v0.1.0, …) is pushed, and
+# attaches them to the GitHub release that install.sh downloads from.
+#
+#   1. bump `version` in Cargo.toml and commit
+#   2. git tag v<version> && git push origin v<version>
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  create:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check the tag matches Cargo.toml
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$v" = "$TAG" ] || { echo "::error::tag $TAG does not match Cargo.toml version $v"; exit 1; }
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+
+  build:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      # Alpine's toolchain targets musl natively, so the binary is fully
+      # static and runs on any Linux distribution.
+      - name: Build (Linux, static)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD":/src -w /src docker.io/library/rust:1-alpine sh -c \
+            'apk add --no-cache musl-dev gcc make cmake perl >/dev/null && cargo build --release --locked --target ${{ matrix.target }}'
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }}
+          codesign --force --sign - target/${{ matrix.target }}/release/rc-monitor
+
+      - name: Smoke test
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: target/${{ matrix.target }}/release/rc-monitor --version
+
+      - name: Package and upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=rc-monitor-${{ matrix.target }}.tar.gz
+          tar -C target/${{ matrix.target }}/release -czf "$name" rc-monitor
+          if command -v sha256sum >/dev/null; then sha256sum "$name"; else shasum -a 256 "$name"; fi > "$name.sha256"
+          gh release upload "$TAG" "$name" "$name.sha256" --clobber
